@@ -58,6 +58,8 @@ def parse_args():
     parser.add_argument("--batch_size", type=int, default=1,
                         help="Number of latents to denoise in parallel before decoding one-by-one.")
     parser.add_argument("--device", type=str, default="cuda")
+    parser.add_argument("--subpixel-decoder", action="store_true",
+                        help="Use the optional subpixel implementation of the final decoder layer")
     args = parser.parse_args()
 
     if args.diff_ckpt is None and args.diff_run_dir is None:
@@ -68,7 +70,7 @@ def parse_args():
     return args
 
 
-def load_stage1(cfg_path, ckpt_path, device):
+def load_stage1(cfg_path, ckpt_path, device, *, subpixel_decoder=False):
     cfg = OmegaConf.load(cfg_path)
     model = VQVAE(**get_stage1_params(cfg))
 
@@ -79,9 +81,15 @@ def load_stage1(cfg_path, ckpt_path, device):
     skipped = [k for k in state_dict if k not in model_keys]
     if skipped:
         print(f"Warning: skipped {len(skipped)} stage1 keys: {skipped[:5]}{'...' if len(skipped) > 5 else ''}")
-    model.load_state_dict(filtered, strict=False)
-
-    return model.to(device).eval().requires_grad_(False)
+    loaded = model.load_state_dict(filtered, strict=False)
+    model.to(device).eval().requires_grad_(False)
+    if subpixel_decoder:
+        from src.models.subpixel_output import enable_subpixel_output
+        prefix = f"decoder.blocks.{len(model.decoder.blocks) - 1}.conv."
+        if any(key.startswith(prefix) for key in loaded.missing_keys):
+            raise ValueError("The checkpoint is missing final decoder parameters")
+        enable_subpixel_output(model)
+    return model
 
 
 def load_dit(cfg_path, ckpt_path, device):
@@ -181,11 +189,12 @@ def _run_diffusion(dit, stage1, scheduler, diff_cfg, indices, out_dir,
 
 
 def _persistent_worker(rank, gpu_id, stage1_cfg, stage1_ckpt, diff_cfg_path,
-                        job_queue, done_queue, scale_factor, latent_shape, batch_size):
+                        job_queue, done_queue, scale_factor, latent_shape, batch_size,
+                        subpixel_decoder=False):
     os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
     device = torch.device(f"cuda:{gpu_id}")
 
-    stage1 = load_stage1(stage1_cfg, stage1_ckpt, device)
+    stage1 = load_stage1(stage1_cfg, stage1_ckpt, device, subpixel_decoder=subpixel_decoder)
 
     diff_cfg = OmegaConf.load(diff_cfg_path)
     dit = DiT3D(**get_dit_params(diff_cfg)).to(device).eval().requires_grad_(False)
@@ -269,7 +278,7 @@ def main():
                 target=_persistent_worker,
                 args=(rank, rank, args.stage1_cfg, args.stage1_ckpt, args.diff_cfg,
                       job_queues[rank], done_queue, args.scale_factor, args.latent_shape,
-                      args.batch_size),
+                      args.batch_size, args.subpixel_decoder),
                 daemon=True,
             )
             p.start()
@@ -309,7 +318,8 @@ def main():
     # ── Single-GPU path ───────────────────────────────────────────────────
     else:
         print("Loading VQ-GAN...")
-        stage1 = load_stage1(args.stage1_cfg, args.stage1_ckpt, device)
+        stage1 = load_stage1(args.stage1_cfg, args.stage1_ckpt, device,
+                             subpixel_decoder=args.subpixel_decoder)
 
         diff_cfg_obj = OmegaConf.load(args.diff_cfg)
         dit = DiT3D(**get_dit_params(diff_cfg_obj)).to(device).eval().requires_grad_(False)

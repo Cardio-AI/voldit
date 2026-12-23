@@ -197,6 +197,8 @@ python src/scripts/sample_dit.py \
 
 Outputs are saved as `.nii.gz` files with HU values. EMA weights are used automatically if available in the checkpoint.
 
+Add `--subpixel-decoder` to opt into the final-layer optimization proposed by [@Absurdaaa in issue #4](https://github.com/Cardio-AI/voldit/issues/4). It reuses the trained weights and leaves the diffusion steps unchanged. Speed depends on hardware and tensor shape. Small floating-point differences are expected. Check the decoder on CPU with `python -B -m src.scripts.check_subpixel_output`.
+
 To sample across multiple training checkpoints (epoch-range mode):
 
 ```bash
