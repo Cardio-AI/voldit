@@ -197,6 +197,20 @@ python src/scripts/sample_dit.py \
 
 Outputs are saved as `.nii.gz` files with HU values. EMA weights are used automatically if available in the checkpoint.
 
+Add `--subpixel-decoder` to opt into the final-layer optimization contributed by [@Absurdaaa](https://github.com/Cardio-AI/voldit/pull/5) after [issue #4](https://github.com/Cardio-AI/voldit/issues/4). The default decoder is unchanged. The optimized path reuses the trained weights and leaves the diffusion steps unchanged. Speed depends on the hardware and tensor shape. Small floating-point differences are expected.
+
+Run the CPU checks with `python -B -m src.scripts.check_subpixel_output`. To compare both decoders on the released LUNA16 XS/2 model, run the paired benchmark from the repository root.
+
+```bash
+python -m src.scripts.benchmark_decoder \
+    --stage1_ckpt checkpoints/vqgan_luna.pth \
+    --diff_ckpt checkpoints/voldit_xs_luna.pth \
+    --device cuda --precision fp16 --scale_factor 7.87 \
+    --warmup 1 --runs 3 --seed 621220
+```
+
+The benchmark defaults to the LUNA16 scale of 7.87. Pass `--scale_factor 1` to reproduce the scaling in the original pull request. The benchmark reports pre-clipping differences in HU, peak allocated memory, decoding time and total inference time through HU conversion. It excludes model loading and disk writes.
+
 To sample across multiple training checkpoints (epoch-range mode):
 
 ```bash

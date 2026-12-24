@@ -2,6 +2,18 @@ import math
 import torch
 
 
+def inference_weights(checkpoint):
+    def unwrapped(state):
+        return {k.removeprefix("module."): v for k, v in state.items()}
+
+    if checkpoint.get("ema_model") is not None:
+        return unwrapped(checkpoint["ema_model"])
+    state = unwrapped(checkpoint.get("model", checkpoint.get("diffusion", checkpoint)))
+    if checkpoint.get("ema") is not None:
+        state.update(unwrapped(checkpoint["ema"]["shadow"]))
+    return state
+
+
 class EMA:
     """
     Exponential Moving Average of model parameters.

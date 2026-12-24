@@ -7,6 +7,7 @@ Without a checkpoint, run just the small CPU equivalence tests.
 """
 
 import argparse
+import math
 from pathlib import Path
 import statistics
 import sys
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
+from src.models.ema import inference_weights
 from src.models.optimized_decoder import SubpixelConv3d
 
 
@@ -40,9 +42,13 @@ def check_equivalence():
 
 def load_weights(model, path, key):
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    state = checkpoint.get(key, checkpoint.get("model", checkpoint))
-    state = {k.removeprefix("module."): v for k, v in state.items()}
-    if key == "state_dict":
+    if key == "ema_model":
+        state = inference_weights(checkpoint)
+        if checkpoint.get("latent_mean") is not None or checkpoint.get("latent_std") is not None:
+            raise ValueError("This LUNA16 benchmark expects scalar latent scaling only")
+    else:
+        state = checkpoint.get(key, checkpoint.get("model", checkpoint))
+        state = {k.removeprefix("module."): v for k, v in state.items()}
         # Training-only buffer in the released LUNA16 VQ-GAN checkpoint.
         state.pop("quantizer.quantizer.dead_code_counter", None)
     model.load_state_dict(state, strict=True)
@@ -80,7 +86,7 @@ def benchmark(args):
         print(torch.cuda.get_device_name(), "CUDA", torch.version.cuda,
               "cuDNN", torch.backends.cudnn.version())
     print(f"torch={torch.__version__} device={args.device} precision={args.precision} "
-          f"latent={args.latent_shape} DDPM steps={300 if dit else 0}")
+          f"latent={args.latent_shape} DDPM steps={300 if dit else 0} scale_factor={args.scale_factor}")
 
     def now():
         if cuda:
@@ -99,9 +105,9 @@ def benchmark(args):
                 for t in scheduler.timesteps:
                     step = torch.full((1,), t, dtype=torch.long, device=args.device)
                     z, _ = scheduler.step(dit(z, t=step), t, z)
+        z = z / args.scale_factor
         decode_start = now()
         if dit is not None:
-            # Match sample_dit.py's latent round trip and default scale of 1.
             z = z.float().cpu()
             if cuda:
                 torch.cuda.empty_cache()
@@ -159,11 +165,15 @@ def main():
     parser.add_argument("--device", choices=["cpu", "cuda"],
                         default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--precision", choices=["fp16", "fp32"])
+    parser.add_argument("--scale_factor", type=float, default=7.87,
+                        help="Divide latents by this factor before decoding (LUNA16 ds8: 7.87)")
     parser.add_argument("--latent_shape", type=int, nargs=3, default=[64, 64, 32])
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--warmup", type=int, default=1)
     parser.add_argument("--seed", type=int, default=621220)
     args = parser.parse_args()
+    if not math.isfinite(args.scale_factor) or args.scale_factor <= 0:
+        parser.error("--scale_factor must be finite and positive")
     if args.runs < 1 or args.warmup < 0 or min(args.latent_shape) < 1:
         parser.error("Use positive dimensions and runs, and nonnegative warmup.")
     if args.diff_ckpt and (not args.stage1_ckpt or args.latent_shape != [64, 64, 32]):
